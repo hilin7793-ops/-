@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>縱貫搶旗大賽</title>
+    <!-- 直接從 CDN 引入 PocketBase SDK -->
+    <script src="https://cdn.jsdelivr.net/gh/pocketbase/js-sdk@master/dist/pocketbase.umd.js"></script>
+</head>
+<body>
+    <h1>🚄 縱貫搶旗大賽</h1>
+    <div id="registerZone" style="margin-bottom: 20px; padding: 10px; background: #ffe4e1;">
+        <h3>🆕 新手報名處</h3>
+        <input type="email" id="regEmail" placeholder="信箱 (帳號)">
+        <input type="password" id="regPassword" placeholder="密碼 (至少8碼)">
+        <input type="text" id="regName" placeholder="你的暱稱">
+        <button onclick="registerUser()">簽下賣身契 (註冊)</button>
+    </div>
+
+    <div id="loginZone" style="margin-bottom: 20px; padding: 10px; background: #e0f7fa;">
+        <h3>🔑 熟客登入大門</h3>
+        <input type="email" id="loginEmail" placeholder="輸入你的信箱">
+        <input type="password" id="loginPassword" placeholder="輸入密碼">
+        <button onclick="loginUser()">刷臉進場 (登入)</button>
+    </div>
+
+    <div style="border: 2px solid red; padding: 10px; margin-bottom: 20px;">
+        <h2>🤑 你的金庫</h2>
+        <p>玩家：<span id="playerName">尚未登入</span></p>
+        <p>金幣：<strong id="playerCoins">0</strong> 💰</p>
+    </div>
+
+    <div style="border: 2px solid blue; padding: 10px;">
+        <h2>🎟️ 當期盲標車票</h2>
+        <p>種類：<span id="ticketType">等待發車...</span></p>
+        <p>搭乘時間：<span id="ticketDuration">0</span> 分鐘</p>
+        <p>⏳ 競標倒數：<span id="bidTimer" style="color: red; font-weight: bold;">等待發車中...</span></p>
+        <div style="border: 2px solid green; padding: 10px; margin-top: 20px;">
+            <h2>🎒 你的背包 (車票庫存)</h2>
+            <div id="backpackList">
+                <p>空空如也，有夠可憐...</p>
+            </div>
+        </div>        
+        <!-- 出價區 (偷偷摸摸地送出) -->
+        <input type="number" id="bidAmount" placeholder="輸入50的倍數" step="50">
+        <button onclick="submitBid()">暗中出價</button>
+    </div>
+    <div id="hostZone" style="display: none; border: 2px solid gold; padding: 10px; margin-bottom: 20px; background: #fffacd;">
+        <h2>👑 房主專屬控制台</h2>
+        <p>你是第一個進場的 VIP，按鈕按下去，搶旗賽才會開始！</p>
+        <button onclick="startGame()" id="startBtn">🚀 啟動遊戲</button>
+    </div>
+    <script>
+        
+// 連上你的 PocketBase 資料庫
+const pb = new PocketBase('https://marina-slouching-remold.ngrok-free.dev');
+// 塞紅包給 Ngrok，叫它不要彈出防釣魚警告頁面
+pb.beforeSend = function (url, options) {
+    options.headers = Object.assign({}, options.headers, {
+        'ngrok-skip-browser-warning': 'true'
+    });
+    return { url, options };
+};
+
+let bidEndTime = null;
+let myTickets = []; // 存放玩家車票
+let countdownTimer = null;
+
+async function startGame() {
+    try {
+        await pb.collection('game_state').update('yah37v2jkho9fao', {
+            is_active: true
+        });
+        document.getElementById('startBtn').disabled = true;
+        document.getElementById('startBtn').innerText = "遊戲已開始，無法回頭！";
+        alert("🎰 遊戲正式啟動！下一班車即將開出！");
+    } catch(err) {
+        alert("啟動失敗，你真的是房主嗎？");
+    }
+}
+
+// =========================================
+// 1. 網頁載入時的自動驗證
+// =========================================
+if (pb.authStore.isValid) {
+    document.getElementById('loginZone').style.display = 'none';
+    document.getElementById('registerZone').style.display = 'none';
+    
+    // 🌟 叫保全去後台強制更新最新的帳本 (authRefresh)
+    pb.collection('users').authRefresh().then((authData) => {
+        const player = authData.record;
+        
+        const nameDisplay = document.getElementById('playerName');
+        if (nameDisplay) nameDisplay.innerText = player.name;
+        
+        const coinDisplay = document.getElementById('playerCoins');
+        if (coinDisplay) coinDisplay.innerText = player.coins; // 顯示真實餘額，戳破他的幻想
+    }).catch(() => {
+        // 如果帳號出問題 (例如被你刪了)，就踢回登入畫面
+        pb.authStore.clear();
+        location.reload();
+    });
+
+    initGame(); 
+}
+
+// =========================================
+// 2. 登入與註冊系統
+// =========================================
+async function registerUser() {
+    const email = document.getElementById('regEmail').value;
+    const password = document.getElementById('regPassword').value;
+    const name = document.getElementById('regName').value;
+
+    if (!email || password.length < 8) return alert("格式不對！密碼至少要 8 個字。");
+
+    try {
+        await pb.collection('users').create({
+            email: email,
+            password: password,
+            passwordConfirm: password,
+            name: name,
+            coins: 10000 
+        });
+        alert("🎉 註冊成功！歡迎來到黑心賭場，現在你可以用這個帳號登入了！");
+        document.getElementById('regEmail').value = '';
+        document.getElementById('regPassword').value = '';
+    } catch (err) {
+        console.error(err);
+        alert("註冊失敗！可能是信箱被用過了，或是保全把你擋在門外。");
+    }
+}
+
+async function loginUser() {
+    const email = document.getElementById('loginEmail').value;
+    const password = document.getElementById('loginPassword').value;
+
+    if (!email || !password) return alert("連帳密都不填，想白嫖啊？");
+
+    try {
+        const authData = await pb.collection('users').authWithPassword(email, password);
+        alert(`歡迎回來，${authData.record.name}！準備好大撒幣了嗎？`);
+        
+        // 隱藏登入區塊
+        document.getElementById('loginZone').style.display = 'none';
+        document.getElementById('registerZone').style.display = 'none';
+
+        // 更新介面
+        const player = pb.authStore.record;
+        const nameDisplay = document.getElementById('playerName');
+        if (nameDisplay) nameDisplay.innerText = player.name;
+        const coinDisplay = document.getElementById('playerCoins');
+        if (coinDisplay) coinDisplay.innerText = player.coins;
+
+        // 啟動遊戲引擎
+        initGame(); 
+        
+    } catch (err) {
+        console.error(err);
+        alert("登入失敗！是不是想冒充別人？");
+    }
+}
+
+// =========================================
+// 3. 遊戲大廳初始化 (包含廣播監聽)
+// =========================================
+async function initGame() {
+    // 確認玩家資料 (修復原本 authData 未定義的問題)
+    const player = pb.authStore.record;
+    if (!player) return; // 如果沒資料就擋掉，防呆
+
+    // A. 抓取當前拍賣桌狀態
+    const currentState = await pb.collection('game_state').getOne('yah37v2jkho9fao');
+    document.getElementById('ticketType').innerText = currentState.ticket_type;
+    document.getElementById('ticketDuration').innerText = currentState.duration;
+    bidEndTime = new Date(currentState.end_time).getTime();
+
+// ... 前面是 const currentState = await pb.collection('game_state').getOne(...);
+
+// 搶地盤：如果現在沒有房主，立刻把自己的名字刻上去！
+if (!currentState.host_id) {
+    try {
+        await pb.collection('game_state').update('yah37v2jkho9fao', {
+            host_id: player.id
+        });
+        currentState.host_id = player.id; // 更新本地變數
+        console.log("👑 搶奪房主成功！");
+    } catch (err) {
+        console.error("搶房主失敗，保全把你攆走了：", err);
+    }
+}
+
+// 如果我就是房主，把純金控制台秀出來
+if (currentState.host_id === player.id) {
+    document.getElementById('hostZone').style.display = 'block';
+    if (currentState.is_active) {
+        document.getElementById('startBtn').disabled = true;
+        document.getElementById('startBtn').innerText = "遊戲已開始，無法回頭！";
+    }
+}
+
+// 🛑 如果遊戲還沒啟動，死死鎖住投票按鈕
+if (!currentState.is_active) {
+    const btn = document.querySelector('button[onclick="submitBid()"]');
+    const input = document.getElementById('bidAmount');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = "等待房主按下啟動鈕...";
+        input.disabled = true;
+    }
+}
+
+    // 檢查是不是空窗期並鎖按鈕
+    const btn = document.querySelector('button[onclick="submitBid()"]');
+    const input = document.getElementById('bidAmount');
+    if (currentState.ticket_type === '等待發車...' || currentState.ticket_type === '空') {
+        if (btn) {
+            btn.disabled = true;
+            btn.innerText = currentState.ticket_type === '空' ? "本局槓龜，禁止投幣" : "休息中，等下一班";
+            input.disabled = true;
+        }
+    } else {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = "暗中出價";
+            input.disabled = false;
+        }
+    }
+
+    // B. 實時監聽：玩家錢包變動
+    pb.collection('users').subscribe(player.id, function (e) {
+        console.log("你的資料有變動了！", e.record);
+        const coinNode = document.getElementById('playerCoins');
+        if (coinNode) coinNode.innerText = e.record.coins;
+    });
+
+    // C. 實時監聽：拍賣桌更新
+    pb.collection('game_state').subscribe('yah37v2jkho9fao', function (e) {
+        document.getElementById('ticketType').innerText = e.record.ticket_type;
+        document.getElementById('ticketDuration').innerText = e.record.duration;
+        bidEndTime = new Date(e.record.end_time).getTime();
+        
+        if (e.record.ticket_type === '等待發車...' || e.record.ticket_type === '空') {
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = e.record.ticket_type === '空' ? "本局槓龜，禁止投幣" : "休息中，等下一班";
+                input.disabled = true;
+            }
+            setTimeout(refreshBackpack, 1500);
+        } else {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerText = "暗中出價";
+                input.disabled = false;
+                input.value = ""; 
+            }
+        }
+    });
+
+    // D. 啟動背包系統
+    loadBackpack();
+}
+
+// =========================================
+// 4. 計時器與背包系統
+// =========================================
+// 每秒更新競標倒數計時
+setInterval(() => {
+    const timerSpan = document.getElementById('bidTimer');
+    const ticketType = document.getElementById('ticketType').innerText;
+
+    if (ticketType === '等待發車...') {
+        timerSpan.innerText = "下一班車籌備中...";
+        timerSpan.style.color = "gray";
+        return;
+    }
+
+    if (!bidEndTime) return;
+
+    const now = new Date().getTime();
+    const timeLeft = Math.floor((bidEndTime - now) / 1000);
+
+    if (timeLeft > 0) {
+        const mins = Math.floor(timeLeft / 60);
+        const secs = timeLeft % 60;
+        timerSpan.innerText = `剩下 ${mins} 分 ${secs} 秒！`;
+        timerSpan.style.color = "red";
+    } else {
+        timerSpan.innerText = "🛑 結算中，放下你的籌碼！";
+    }
+}, 1000);
+// 強制重新去資料庫抓一次背包清單
+async function refreshBackpack() {
+    const userId = pb.authStore.record.id;
+    const records = await pb.collection('backpack').getFullList({
+        filter: `owner = "${userId}"`,
+        sort: '-id',
+        requestKey: null // 👈 加上這行：叫 PocketBase 的保全不要擋重複的請求
+    });
+    myTickets = records;
+    renderBackpack();
+}
+async function loadBackpack() {
+    const userId = pb.authStore.record.id;
+    
+    // 初次載入玩家的車票
+    const records = await pb.collection('backpack').getFullList({
+        filter: `owner = "${userId}"`,
+        sort: '-id'
+    });
+    myTickets = records;
+    renderBackpack();
+
+    // 實時監聽背包
+    pb.collection('backpack').subscribe('*', function (e) {
+        if (e.record.owner === userId) {
+            if (e.action === 'create') {
+                myTickets.unshift(e.record);
+            } else if (e.action === 'update') {
+                const index = myTickets.findIndex(t => t.id === e.record.id);
+                if (index !== -1) myTickets[index] = e.record;
+            } else if (e.action === 'delete') {
+                myTickets = myTickets.filter(t => t.id !== e.record.id);
+            }
+            renderBackpack();
+        }
+    });
+
+    // 每秒更新背包倒數
+    if (countdownTimer) clearInterval(countdownTimer);
+    countdownTimer = setInterval(renderBackpack, 1000);
+}
+
+function renderBackpack() {
+    const listDiv = document.getElementById('backpackList');
+    if (myTickets.length === 0) {
+        listDiv.innerHTML = '<p>空空如也，有夠可憐...</p>';
+        return;
+    }
+
+    let html = '';
+    const now = new Date().getTime();
+
+    myTickets.forEach(ticket => {
+        if (ticket.status === 'unused') {
+            html += `<div style="margin-bottom:10px; background:#eee; padding:5px;">
+                🎟️ <strong>${ticket.ticket_type}</strong> (${ticket.duration} 分鐘)
+                <button onclick="useTicket('${ticket.id}', ${ticket.duration})">立即上車</button>
+            </div>`;
+        } else if (ticket.status === 'active') {
+            const endTime = new Date(ticket.active_until).getTime();
+            const timeLeft = Math.max(0, Math.floor((endTime - now) / 1000));
+            
+            if (timeLeft > 0) {
+                const mins = Math.floor(timeLeft / 60);
+                const secs = timeLeft % 60;
+                html += `<div style="margin-bottom:10px; background:#ffd700; padding:5px;">
+                    🚌 <strong>${ticket.ticket_type}</strong> 搭乘中... 剩餘 ${mins} 分 ${secs} 秒
+                    <button onclick="jumpOffTrain('${ticket.id}')" style="color:red; margin-left:10px;">破窗跳車</button>
+                </div>`;
+            } else {
+                html += `<div style="margin-bottom:10px; background:#ccc; padding:5px;">
+                    🏁 <strong>${ticket.ticket_type}</strong> 已抵達目的地
+                    <button onclick="getOffTrain('${ticket.id}')">下車 (丟棄車票)</button>
+                </div>`;
+            }
+        }
+    });
+    listDiv.innerHTML = html;
+}
+
+// =========================================
+// 5. 遊戲操作 (上車、跳車、出價)
+// =========================================
+async function useTicket(ticketId, durationMinutes) {
+    const isAlreadyRiding = myTickets.some(ticket => ticket.status === 'active');
+    if (isAlreadyRiding) return alert("🚕 抓到逃票！你已經在別台車上了，會影分身術嗎？");
+    if(!confirm("確定要上車嗎？一旦啟用就不能跳車了！")) return;
+    
+    const activeUntil = new Date(Date.now() + durationMinutes * 60000).toISOString();
+    try {
+        await pb.collection('backpack').update(ticketId, {
+            status: 'active',
+            active_until: activeUntil
+        });
+        
+        alert("逼逼！車門已關閉，祝你好運！");
+        
+        // 🌟 踹畫面一腳，強迫它立刻去資料庫把「搭乘中」的倒數計時抓出來！
+        refreshBackpack();
+        
+    } catch (err) {
+        alert("上車失敗！你是不是想逃票？");
+    }
+}
+
+async function jumpOffTrain(ticketId) {
+    if(!confirm("⚠️ 警告：列車正在行駛！現在跳車會直接失去車票，且不退款！確定要跳？")) return;
+    try {
+        await pb.collection('backpack').delete(ticketId);
+        alert("🤸 碰！你破窗跳車了。票沒了，錢也沒了。");
+        // 🌟 踹畫面一腳，強迫它立刻去資料庫把「搭乘中」的倒數計時抓出來！
+        refreshBackpack();
+    } catch (err) {
+        alert("跳車失敗！你被列車長死死抱住了。");
+    }
+}
+
+async function getOffTrain(ticketId) {
+    try {
+        await pb.collection('backpack').delete(ticketId);
+        alert("下車成功！廢票已丟進垃圾桶。");
+        refreshBackpack();
+    } catch (err) {
+        alert("下車失敗！車門被焊死了嗎？");
+    }
+}
+
+async function submitBid() {
+    const amount = parseInt(document.getElementById('bidAmount').value);
+    if (amount % 50 !== 0 || amount <= 0) return alert("只能出 50 的倍數，少來這套！");
+    // 🌟 新增餘額檢查：抓出玩家現在的真實資產
+    const currentCoins = parseInt(document.getElementById('playerCoins').innerText);
+    if (amount > currentCoins) {
+        return alert(`口袋裡只有 ${currentCoins} 元，還想裝闊出 ${amount} 呀？`);
+    }
+    const btn = document.querySelector('button[onclick="submitBid()"]');
+    try {
+        await pb.collection('bids').create({
+            user: pb.authStore.record.id,
+            amount: amount
+        });
+        alert("出價成功！祈禱別人沒跟你撞價吧！");
+        
+        btn.disabled = true;
+        btn.innerText = "已出價，耐心等死吧";
+        document.getElementById('bidAmount').disabled = true;
+    } catch (err) {
+        alert("出價失敗，可能是權限被鎖或伺服器罷工。");
+    }
+}
+    </script>
+</body>
+</html>
